@@ -17,6 +17,7 @@ from PIL import Image
 
 from config import AppConfig, log_info, log_success, log_warning
 from google_ocr import GoogleDocumentAIOCR
+from report_generator import generate_title_report, save_to_word
 from triage import has_table
 
 
@@ -68,7 +69,7 @@ OUTPUT SCHEMA:
 
 SUPPORTED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 
-DEFAULT_INPUT_PATH = r"D:\ocr_demo\other_doc\GPA Deed edited.pdf"
+DEFAULT_INPUT_PATH = r"D:\ocr_demo\input_docs\Sale Deed 2.pdf"
 
 
 def _strip_json_fence(text: str) -> str:
@@ -239,6 +240,10 @@ def process_full_document(
     if not gemini_api_key:
         log_warning("GEMINI_API_KEY is not set; table pages will be marked with an error.")
 
+    deepseek_api_key = os.getenv("DEEPSEEK_API_KEY")
+    if not deepseek_api_key:
+        log_warning("DEEPSEEK_API_KEY is not set; Title Scrutiny Report will not be generated.")
+
     base_name = file_path.stem
     output_txt_path = config.output_dir / f"{base_name}_output.txt"
     output_txt_path.parent.mkdir(parents=True, exist_ok=True)
@@ -254,6 +259,8 @@ def process_full_document(
         else:
             raise ValueError(f"Unsupported input type: {suffix}")
 
+        all_page_texts: list[str] = []
+
         with output_txt_path.open("w", encoding="utf-8") as out:
             for page_index, page_path in enumerate(page_images, start=1):
                 log_info(f"Triage page {page_index}/{len(page_images)}: {page_path.name}")
@@ -263,6 +270,7 @@ def process_full_document(
                     gemini_text = extract_table_with_gemini(page_path, gemini_api_key)
                     out.write(gemini_text)
                     out.write("\n")
+                    all_page_texts.append(gemini_text)
                 else:
                     log_info(f"Page {page_index}: PLAIN TEXT -> Document AI")
                     out.write(f"\n--- [PAGE {page_index}: PLAIN TEXT - SENT TO DOC AI] ---\n")
@@ -273,9 +281,20 @@ def process_full_document(
                         text = f"[DOC AI ERROR: {exc}]"
                     out.write(text)
                     out.write("\n")
+                    all_page_texts.append(text)
 
     print(f"\n🎉 Processing complete. Final text saved to: {output_txt_path}")
     log_success(f"Combined text written to {output_txt_path}")
+
+    if deepseek_api_key and all_page_texts:
+        combined_text = "\n\n".join(all_page_texts)
+        log_info("Sending extracted text to DeepSeek for Title Scrutiny Report...")
+        final_report = generate_title_report(combined_text, deepseek_api_key)
+        word_path = config.output_dir / f"{base_name}_Title_Scrutiny_Report.docx"
+        save_to_word(final_report, word_path)
+    else:
+        log_warning("Skipping Title Scrutiny Report (DEEPSEEK_API_KEY not set or no text extracted).")
+
     return output_txt_path
 
 
